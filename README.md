@@ -4,4 +4,4 @@ Script cài đặt công khai cho các dự án. Không chứa mật khẩu, tok
 
 | Thư mục | Nội dung |
 | --- | --- |
-| [`chultraview/`](chultraview/) | Đưa Raspberry Pi của cửa hàng vào VPN của ChultraView |
+| [`chultraview/`](chultraview/) | Đưa Raspberry Pi và máy Windows của cửa hàng vào VPN của ChultraView |
