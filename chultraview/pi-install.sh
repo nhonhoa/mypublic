@@ -59,6 +59,11 @@ fi
 local PRIV PUB
 PRIV="$(cat /etc/wireguard/chv.key)"
 PUB="$(printf '%s\n' "$PRIV" | wg pubkey)"
+if [ -z "${CHV_VPN_IP:-}" ] && [ -f /etc/wireguard/chv.conf ] \
+   && grep -qxF "PrivateKey = $PRIV" /etc/wireguard/chv.conf; then
+  # Chay lai voi CUNG khoa: giu IP dang dung (vd 10.10.0.x do lenh mot dong cua server cap), khong tinh lai tu khoa
+  CHV_VPN_IP="$(sed -n 's#^Address = \(10\.10\.[0-9]*\.[0-9]*\)/32$#\1#p' /etc/wireguard/chv.conf | head -n1)"
+fi
 if [ -z "${CHV_VPN_IP:-}" ]; then
   # IP = ham bam cua khoa cong khai (server tinh GIONG HET: vpn/hub.py ip_from_pubkey)
   local H
