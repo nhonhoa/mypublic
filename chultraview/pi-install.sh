@@ -9,6 +9,7 @@
 #   [user-ssh] user ma trung tam se SSH vao (mac dinh: user goi sudo)
 #   --new-key  bo khoa cu, sinh khoa moi (IP cung doi; phai dang ky lai)
 #
+# Pi nay nhan SSH/VNC tu trung tam (10.10.0.1) VA tu cac MAY VAN HANH (10.10.255.0/24, SSH bang chung chi CA cua trung tam).
 # Chay lai an toan: giu nguyen khoa (va IP). Cuoi cung in MA DANG KY de dan vao ChultraView.
 set -euo pipefail
 
@@ -18,6 +19,7 @@ CHV_ENDPOINT="${CHV_ENDPOINT:-chviet.ddns.net}"
 CHV_PORT="${CHV_PORT:-51820}"
 CHV_HUB_IP="${CHV_HUB_IP:-10.10.0.1}"
 CHV_HUB_SSH_PUBKEY="${CHV_HUB_SSH_PUBKEY:-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ5RCD/9YbVhOtJNf0gzJnvq+2ngh/QyFS1lpDYBAbSS chultraview-hub}"
+CHV_SSH_CA_PUBKEY="${CHV_SSH_CA_PUBKEY:-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCV8/DzefxcU5nPPez7smj37CtluCYkj27s/SgxlwYF chultraview-ca}"
 # <<< hub
 
 # Toan bo nam trong main(): khi chay kieu `curl | bash`, bash doc het script truoc khi chay.
@@ -79,7 +81,7 @@ Address = $CHV_VPN_IP/32
 [Peer]
 PublicKey = $CHV_HUB_PUBLIC_KEY
 Endpoint = $CHV_ENDPOINT:$CHV_PORT
-AllowedIPs = $CHV_HUB_IP/32
+AllowedIPs = $CHV_HUB_IP/32, 10.10.255.0/24
 PersistentKeepalive = 25
 WGEOF
 umask 022
@@ -116,7 +118,21 @@ install -d -m 700 -o "$USR" -g "$USR" "$HOME_DIR/.ssh"
 touch "$HOME_DIR/.ssh/authorized_keys"
 grep -qF "$CHV_HUB_SSH_PUBKEY" "$HOME_DIR/.ssh/authorized_keys" || echo "$CHV_HUB_SSH_PUBKEY" >> "$HOME_DIR/.ssh/authorized_keys"
 chown "$USR:$USR" "$HOME_DIR/.ssh/authorized_keys"; chmod 600 "$HOME_DIR/.ssh/authorized_keys"
+# Tin CA SSH cua trung tam: may van hanh dang nhap bang chung chi ngan han do CA ky (chv-unlock khong go muc nay)
+if [ -n "${CHV_SSH_CA_PUBKEY:-}" ]; then
+  printf '%s\n' "$CHV_SSH_CA_PUBKEY" > /etc/ssh/chv_user_ca.pub
+  chmod 644 /etc/ssh/chv_user_ca.pub
+  install -d -m 755 /etc/ssh/sshd_config.d
+  printf 'TrustedUserCAKeys /etc/ssh/chv_user_ca.pub\n' > /etc/ssh/sshd_config.d/05-chv-ca.conf
+  # sshd_config phai include sshd_config.d (neu thieu thi them len dau file)
+  if ! grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
+    sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+  fi
+else
+  echo "  [CANH BAO] CHV_SSH_CA_PUBKEY rong - bo qua cau hinh CA (may van hanh chua SSH duoc)"
+fi
 systemctl enable --now ssh >/dev/null 2>&1 || true
+systemctl reload ssh >/dev/null 2>&1 || true
 
 echo "[4/5] VNC..."
 if command -v raspi-config >/dev/null; then raspi-config nonint do_vnc 0 </dev/null || echo "  (khong bat duoc VNC - bo qua)"; fi
@@ -129,14 +145,14 @@ table inet chv {
   chain input {
     type filter hook input priority -10; policy accept;
     iifname "lo" accept
-    iifname "chv" ip saddr $CHV_HUB_IP tcp dport { 22, 5900 } accept
+    iifname "chv" ip saddr { $CHV_HUB_IP, 10.10.255.0/24 } tcp dport { 22, 5900 } accept
     tcp dport { 22, 5900 } drop
   }
 }
 EOF
 cat > /etc/systemd/system/chv-fw.service <<'EOF'
 [Unit]
-Description=ChultraView: SSH/VNC chi nhan ket noi tu trung tam VPN
+Description=ChultraView: SSH/VNC chi nhan ket noi tu trung tam + may van hanh qua VPN
 After=network-pre.target
 [Service]
 Type=oneshot
@@ -153,7 +169,7 @@ set -e
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/10-chultraview.conf
 systemctl reload ssh
 systemctl enable --now chv-fw.service
-echo "Da khoa: SSH chi dung key, SSH/VNC chi nhan tu $CHV_HUB_IP qua VPN."
+echo "Da khoa: SSH chi dung key, SSH/VNC chi nhan tu $CHV_HUB_IP va may van hanh (10.10.255.0/24) qua VPN."
 EOF
 cat > /usr/local/sbin/chv-unlock <<'EOF'
 #!/bin/bash

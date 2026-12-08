@@ -6,6 +6,7 @@
 #
 # Script hoi TEN MAY. IP tu tinh tu khoa cua may (giong Pi), khong can go so.
 # Tuy chon (dat truoc lenh):  $env:CHV_NEWKEY='1'  -> bo khoa cu, sinh khoa moi (IP doi, phai dang ky lai)
+# May nhan SSH/VNC tu trung tam (10.10.0.1) VA tu cac MAY VAN HANH (10.10.255.0/24, SSH bang chung chi CA cua trung tam).
 # Chay lai an toan: giu nguyen khoa (va IP). Cuoi cung in MA DANG KY de dan vao ChultraView.
 
 # >>> hub: tu sinh bang `python -m vpn.hub export` - khong sua tay
@@ -14,6 +15,7 @@ $CHV_ENDPOINT = 'chviet.ddns.net'
 $CHV_PORT = '51820'
 $CHV_HUB_IP = '10.10.0.1'
 $CHV_HUB_SSH_PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ5RCD/9YbVhOtJNf0gzJnvq+2ngh/QyFS1lpDYBAbSS chultraview-hub'
+$CHV_SSH_CA_PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCV8/DzefxcU5nPPez7smj37CtluCYkj27s/SgxlwYF chultraview-ca'
 # <<< hub
 
 # Toan bo nam trong ham: chay qua `irm | iex` thi khong duoc dung `exit` (se dong cua so PowerShell).
@@ -85,7 +87,7 @@ Address = $ip/32
 [Peer]
 PublicKey = $CHV_HUB_PUBLIC_KEY
 Endpoint = ${CHV_ENDPOINT}:$CHV_PORT
-AllowedIPs = $CHV_HUB_IP/32
+AllowedIPs = $CHV_HUB_IP/32, 10.10.255.0/24
 PersistentKeepalive = 25
 "@
     $old = if (Test-Path $Conf) { Get-Content $Conf -Raw } else { '' }
@@ -130,6 +132,29 @@ PersistentKeepalive = 25
             if ($cur -notlike "*$CHV_HUB_SSH_PUBKEY*") { Add-Content -Path $f -Value $CHV_HUB_SSH_PUBKEY -Encoding ascii }
         }
         icacls $adminKeys /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
+        # Tin CA SSH cua trung tam: may van hanh dang nhap bang chung chi ngan han do CA ky
+        if ($CHV_SSH_CA_PUBKEY) {
+            $caFile = Join-Path $sshDir 'chv_user_ca.pub'
+            Set-Content -Path $caFile -Value $CHV_SSH_CA_PUBKEY -Encoding ascii
+            icacls $caFile /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
+            $cfg = Join-Path $sshDir 'sshd_config'
+            if (-not (Test-Path $cfg)) {
+                # sshd tu tao sshd_config o lan khoi dong dau tien
+                Start-Service sshd; Start-Sleep 2; Stop-Service sshd -ErrorAction SilentlyContinue
+            }
+            if (Test-Path $cfg) {
+                $lines = @(Get-Content $cfg)
+                if (-not ($lines | Where-Object { $_ -match '^\s*TrustedUserCAKeys\s' })) {
+                    # Phai dat TRUOC moi dong Match (sau Match thi chi ap dung cho khoi Match do)
+                    $lines = @('TrustedUserCAKeys __PROGRAMDATA__/ssh/chv_user_ca.pub') + $lines
+                    Set-Content -Path $cfg -Value $lines -Encoding ascii
+                }
+            } else {
+                Write-Host "      [CANH BAO] Khong thay sshd_config - bo qua CA." -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "      [CANH BAO] CHV_SSH_CA_PUBKEY rong - bo qua cau hinh CA (may van hanh chua SSH duoc)." -ForegroundColor Yellow
+        }
         Restart-Service sshd
     } else {
         Write-Host "      [CANH BAO] Khong cai duoc OpenSSH Server - van dung duoc VNC." -ForegroundColor Yellow
@@ -151,7 +176,7 @@ PersistentKeepalive = 25
         }
         if (-not (Test-Path $tvn)) { throw "Cai TightVNC that bai" }
     }
-    # Chi nhan ket noi tu trung tam (10.10.0.1), khong web viewer. Khong dat mat khau VNC: chi trung tam toi duoc
+    # Chi nhan ket noi tu trung tam (10.10.0.1) + may van hanh (10.10.255.x), khong web viewer. Khong dat mat khau VNC: chi trung tam toi duoc
     # cong nay qua VPN (IP access control cua TightVNC + firewall Windows ben duoi).
     $reg = 'HKLM:\SOFTWARE\TightVNC\Server'
     New-Item -Path $reg -Force | Out-Null
@@ -159,7 +184,7 @@ PersistentKeepalive = 25
                        AllowLoopback = 0; LoopbackOnly = 0; RemoveWallpaper = 0 }.GetEnumerator()) {
         New-ItemProperty -Path $reg -Name $kv.Key -Value $kv.Value -PropertyType DWord -Force | Out-Null
     }
-    New-ItemProperty -Path $reg -Name IpAccessControl -Value "$CHV_HUB_IP-${CHV_HUB_IP}:0,0.0.0.0-255.255.255.255:1" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $reg -Name IpAccessControl -Value "$CHV_HUB_IP-${CHV_HUB_IP}:0,10.10.255.1-10.10.255.254:0,0.0.0.0-255.255.255.255:1" -PropertyType String -Force | Out-Null
     if (-not (Get-Service tvnserver -ErrorAction SilentlyContinue)) { & $tvn -install -silent; Start-Sleep 2 }
     Set-Service tvnserver -StartupType Automatic
     Restart-Service tvnserver
@@ -170,8 +195,8 @@ PersistentKeepalive = 25
         Get-NetFirewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
     Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule
     Get-NetFirewallRule -DisplayName 'ChultraView*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -DisplayName 'ChultraView: SSH+VNC tu trung tam' -Direction Inbound -Protocol TCP -LocalPort 22, 5900 `
-        -RemoteAddress $CHV_HUB_IP -InterfaceAlias $Iface -Action Allow -Profile Any | Out-Null
+    New-NetFirewallRule -DisplayName 'ChultraView: SSH+VNC tu trung tam + may van hanh' -Direction Inbound -Protocol TCP -LocalPort 22, 5900 `
+        -RemoteAddress @($CHV_HUB_IP, '10.10.255.0/24') -InterfaceAlias $Iface -Action Allow -Profile Any | Out-Null
 
     Write-Host "[6/6] Luu thong tin..."
     @{ name = $name; user = $user; ip = $ip } | ConvertTo-Json | Set-Content -Path $DevFile -Encoding utf8
