@@ -136,6 +136,14 @@ PersistentKeepalive = 25
     $sshB64 = $parts[1]
     Write-Host "      Khoa SSH: $keyPath"
 
+    # VNC viewer co thu nho man hinh vua cua so (-scale=auto); may CH (TightVNC server) khong doi do phan giai tu xa duoc
+    $tvv = 'C:\Program Files\TightVNC\tvnviewer.exe'
+    if (-not (Test-Path $tvv)) {
+        try { winget install --id GlavSoft.TightVNC -e --silent --accept-package-agreements --accept-source-agreements --override '/qn ADDLOCAL=Viewer' | Out-Null } catch {}
+    }
+    if (Test-Path $tvv) { Write-Host "      VNC viewer: $tvv" }
+    else { Write-Host "      [CANH BAO] Chua cai duoc TightVNC Viewer - tu cai (chi phan Viewer) de nut VNC thu nho vua cua so." -ForegroundColor Yellow }
+
     Write-Host "[5/5] Luu thong tin..."
     @{ name = $name; ip = $ip; ssh_key = $keyPath } | ConvertTo-Json | Set-Content -Path $DevFile -Encoding utf8
     $code = "chv1op:${pub}:${sshB64}:$name"
